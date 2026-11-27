@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Neural Robotic Simulation</title>
+<style>
+:root{--bg:#0f1720;--panel:#18232f;--text:#e6edf3;--muted:#93a4b5;--blue:#4c9aff;--orange:#ff9f43;--green:#34c38f}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
+main{max-width:640px;margin:0 auto;padding:24px 16px}
+h1{margin:0 0 4px;font-size:1.6rem}
+p{color:var(--muted);margin:4px 0 16px}
+canvas{width:100%;aspect-ratio:1;background:var(--panel);border-radius:12px;cursor:crosshair;display:block}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
+button{background:var(--panel);color:var(--text);border:1px solid #304254;border-radius:8px;padding:8px 14px;font:inherit;cursor:pointer}
+button:hover{border-color:var(--blue)}
+output{margin-left:auto;color:var(--muted);font-variant-numeric:tabular-nums}
+</style>
+</head>
+<body>
+<main>
+<h1>Neural Robotic Simulation</h1>
+<p>A small neural network drives the blue robot to the green goal using 7 distance sensors. Click or tap the arena to drop an obstacle in its way.</p>
+<canvas id="c" width="800" height="800" aria-label="Robot arena"></canvas>
+<div class="bar">
+<button id="new">New map</button>
+<button id="retry">Restart run</button>
+<button id="pause">Pause</button>
+<output id="status"></output>
+</div>
+</main>
+<script>
+const MODEL = /*MODEL*/null;
+const SIZE=100, GOAL_R=5, ROBOT_R=2, RANGE=30, MAX_STEPS=250;
+const ANGLES=[-90,-45,-20,0,20,45,90].map(d=>d*Math.PI/180);
+const ctx=document.getElementById('c').getContext('2d');
+const statusEl=document.getElementById('status');
+let world, robot, wins=0, runs=0, paused=false, wait=0;
+
+const rand=(a,b)=>a+Math.random()*(b-a);
+function newWorld(){
+  const goal=[rand(65,92),rand(65,92)], obstacles=[];
+  while(obstacles.length<9){
+    const x=rand(15,85), y=rand(15,85), r=rand(3,7);
+    if(Math.hypot(x-10,y-10)>r+12 && Math.hypot(x-goal[0],y-goal[1])>r+10) obstacles.push([x,y,r]);
+  }
+  world={goal,obstacles}; reset();
+}
+function reset(){ robot={x:10,y:10,h:Math.PI/4,steps:0,path:[[10,10]],done:''}; wait=0; }
+
+function ray(x,y,a){
+  const dx=Math.cos(a), dy=Math.sin(a);
+  let best=RANGE;
+  for(const [p,d] of [[x,dx],[y,dy]]){
+    if(d>1e-9) best=Math.min(best,(SIZE-p)/d);
+    else if(d<-1e-9) best=Math.min(best,-p/d);
+  }
+  for(const [cx,cy,r] of world.obstacles){
+    const ox=cx-x, oy=cy-y, along=ox*dx+oy*dy, disc=r*r-(ox*ox+oy*oy-along*along);
+    if(disc>=0 && along>0) best=Math.min(best,along-Math.sqrt(disc));
+  }
+  return Math.max(best,0);
+}
+function forward(input){
+  let a=input, k=0;
+  const s=MODEL.sizes, p=MODEL.params;
+  for(let l=0;l<s.length-1;l++){
+    const i=s[l], o=s[l+1], bias=k+i*o;
+    a=Array.from({length:o},(_,n)=>Math.tanh(a.reduce((sum,v,j)=>sum+v*p[k+n*i+j],p[bias+n])));
+    k=bias+o;
+  }
+  return a;
+}
+function step(){
+  const [gx,gy]=world.goal, dx=gx-robot.x, dy=gy-robot.y, b=Math.atan2(dy,dx)-robot.h;
+  const input=ANGLES.map(a=>1-ray(robot.x,robot.y,robot.h+a)/RANGE)
+    .concat(Math.sin(b),Math.cos(b),Math.min(Math.hypot(dx,dy)/100,1));
+  const [turn,throttle]=forward(input);
+  robot.h+=turn*0.25;
+  const v=(throttle+1)/2*1.5;
+  robot.x+=v*Math.cos(robot.h); robot.y+=v*Math.sin(robot.h);
+  robot.path.push([robot.x,robot.y]); robot.steps++;
+  const {x,y}=robot;
+  if(Math.hypot(gx-x,gy-y)<GOAL_R) finish('Reached the goal');
+  else if(x<ROBOT_R||y<ROBOT_R||x>SIZE-ROBOT_R||y>SIZE-ROBOT_R||
+          world.obstacles.some(([cx,cy,r])=>Math.hypot(cx-x,cy-y)<r+ROBOT_R)) finish('Crashed');
+  else if(robot.steps>=MAX_STEPS) finish('Timed out');
+}
+function finish(result){ robot.done=result; runs++; if(result==='Reached the goal') wins++; }
+
+const S=8, Y=y=>(SIZE-y)*S;
+function circle(x,y,r,color){ ctx.fillStyle=color; ctx.beginPath(); ctx.arc(x*S,Y(y),r*S,0,2*Math.PI); ctx.fill(); }
+function line(points,color,width){
+  ctx.strokeStyle=color; ctx.lineWidth=width; ctx.beginPath();
+  points.forEach(([x,y],i)=>i?ctx.lineTo(x*S,Y(y)):ctx.moveTo(x*S,Y(y)));
+  ctx.stroke();
+}
+function draw(){
+  ctx.clearRect(0,0,800,800);
+  world.obstacles.forEach(([x,y,r])=>circle(x,y,r,'#52667a'));
+  circle(...world.goal,GOAL_R,'#34c38f');
+  for(const a of ANGLES){
+    const h=robot.h+a, d=ray(robot.x,robot.y,h);
+    line([[robot.x,robot.y],[robot.x+d*Math.cos(h),robot.y+d*Math.sin(h)]],'rgba(147,164,181,.35)',1.5);
+  }
+  line(robot.path,'#ff9f43',3);
+  circle(robot.x,robot.y,ROBOT_R,'#4c9aff');
+  statusEl.textContent=(robot.done||'Driving…')+` · ${wins}/${runs} goals`;
+}
+let last=0;
+function loop(t){
+  if(!paused && t-last>30){
+    last=t;
+    if(!robot.done) step();
+    else if(++wait>40) newWorld();
+  }
+  draw(); requestAnimationFrame(loop);
+}
+document.getElementById('new').onclick=newWorld;
+document.getElementById('retry').onclick=reset;
+document.getElementById('pause').onclick=e=>{paused=!paused; e.target.textContent=paused?'Resume':'Pause';};
+document.getElementById('c').onclick=e=>{
+  const box=e.target.getBoundingClientRect();
+  const x=(e.clientX-box.left)/box.width*SIZE, y=SIZE-(e.clientY-box.top)/box.height*SIZE;
+  if(Math.hypot(x-robot.x,y-robot.y)>8 && Math.hypot(x-world.goal[0],y-world.goal[1])>9) world.obstacles.push([x,y,4]);
+};
+newWorld(); requestAnimationFrame(loop);
+</script>
+</body>
+</html>
