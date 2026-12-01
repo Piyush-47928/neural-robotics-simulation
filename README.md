@@ -60,5 +60,3 @@ build_web.py    put a model into the browser demo
 - Recurrent memory to escape dead ends
 - Compare the genetic algorithm with reinforcement learning
 
-## License
-MIT
